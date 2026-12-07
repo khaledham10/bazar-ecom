@@ -1,172 +1,182 @@
-"""Modèle de données. Les montants sont en centimes (entiers), jamais en flottants."""
+"""Tables du back-office (SQLAlchemy 2.0). Montants en centimes d'euro (entiers)."""
 
 from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, String, UniqueConstraint
+from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backoffice.db import Base
 
 
-class Langue(StrEnum):
-    FR = "fr"
-    DARIJA = "darija"
-    ARABE = "ar"
+class OrderStatus(StrEnum):
+    PAID = "paid"
+    SHIPPED = "shipped"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
 
 
-class StatutCommande(StrEnum):
-    EN_PREPARATION = "en_preparation"
-    EXPEDIEE = "expediee"
-    LIVREE = "livree"
-    ANNULEE = "annulee"
+class ShipmentStatus(StrEnum):
+    PREPARING = "preparing"
+    IN_TRANSIT = "in_transit"
+    DELIVERED = "delivered"
 
 
-class StatutColis(StrEnum):
-    PREPARE = "prepare"
-    EN_TRANSIT = "en_transit"
-    EN_RETARD = "en_retard"
-    LIVRE = "livre"
-    PERDU = "perdu"
+class PaymentStatus(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
 
 
-class StatutRemboursement(StrEnum):
-    EFFECTUE = "effectue"
-    REFUSE = "refuse"
+class ActionType(StrEnum):
+    REFUND = "refund"
+    RESHIPMENT = "reshipment"
+    CREDIT_NOTE = "credit_note"
+    CANCELLATION = "cancellation"
 
 
-class Client(Base):
-    __tablename__ = "clients"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    prenom: Mapped[str] = mapped_column(String(80))
-    nom: Mapped[str] = mapped_column(String(80))
-    email: Mapped[str] = mapped_column(String(160), unique=True, index=True)
-    telephone: Mapped[str] = mapped_column(String(32), unique=True, index=True)
-    langue_preferee: Mapped[Langue] = mapped_column(String(10))
-    ville: Mapped[str] = mapped_column(String(80))
-    pays: Mapped[str] = mapped_column(String(2))
-    date_inscription: Mapped[date]
-
-    commandes: Mapped[list["Commande"]] = relationship(back_populates="client")
-
-
-class Produit(Base):
-    __tablename__ = "produits"
+class Customer(Base):
+    __tablename__ = "customers"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    nom: Mapped[str] = mapped_column(String(120))
-    categorie: Mapped[str] = mapped_column(String(60))
-    prix_centimes: Mapped[int]
-    garantie_mois: Mapped[int]
-    delai_retour_jours: Mapped[int]
-    stock: Mapped[int]
+    first_name: Mapped[str] = mapped_column(String(100))
+    last_name: Mapped[str] = mapped_column(String(100))
+    email: Mapped[str] = mapped_column(String(255), unique=True)
+    phone: Mapped[str] = mapped_column(String(30))
+    address: Mapped[str] = mapped_column(String(255))
+    postal_code: Mapped[str] = mapped_column(String(10))
+    city: Mapped[str] = mapped_column(String(100))
+    search_key: Mapped[str] = mapped_column(String(210), index=True)
+
+    orders: Mapped[list["Order"]] = relationship(back_populates="customer")
 
 
-class Commande(Base):
-    __tablename__ = "commandes"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    reference: Mapped[str] = mapped_column(String(20), unique=True, index=True)
-    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id"), index=True)
-    date_commande: Mapped[date]
-    statut: Mapped[StatutCommande] = mapped_column(String(20))
-    montant_total_centimes: Mapped[int]
-    adresse_livraison: Mapped[str] = mapped_column(String(200))
-    # Vérité terrain des données simulées (retard, colis perdu, double prélèvement...).
-    # Sert au simulateur et au jeu d'or ; elle n'est JAMAIS exposée par l'API.
-    scenario: Mapped[str] = mapped_column(String(40))
-
-    client: Mapped[Client] = relationship(back_populates="commandes")
-    lignes: Mapped[list["LigneCommande"]] = relationship(back_populates="commande")
-    colis: Mapped[list["Colis"]] = relationship(back_populates="commande")
-    factures: Mapped[list["Facture"]] = relationship(back_populates="commande")
-    remboursements: Mapped[list["Remboursement"]] = relationship(back_populates="commande")
-
-
-class LigneCommande(Base):
-    __tablename__ = "lignes_commande"
+class Product(Base):
+    __tablename__ = "products"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    commande_id: Mapped[int] = mapped_column(ForeignKey("commandes.id"), index=True)
-    produit_id: Mapped[int] = mapped_column(ForeignKey("produits.id"))
-    quantite: Mapped[int]
-    prix_unitaire_centimes: Mapped[int]
-
-    commande: Mapped[Commande] = relationship(back_populates="lignes")
-    produit: Mapped[Produit] = relationship()
+    sku: Mapped[str] = mapped_column(String(30), unique=True)
+    name: Mapped[str] = mapped_column(String(200))
+    price_cents: Mapped[int]
 
 
-class Colis(Base):
-    __tablename__ = "colis"
+class Order(Base):
+    __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    numero_suivi: Mapped[str] = mapped_column(String(30), unique=True, index=True)
-    commande_id: Mapped[int] = mapped_column(ForeignKey("commandes.id"), index=True)
-    transporteur: Mapped[str] = mapped_column(String(40))
-    statut: Mapped[StatutColis] = mapped_column(String(20))
-    date_expedition: Mapped[date | None]
-    date_livraison_prevue: Mapped[date | None]
-    date_livraison: Mapped[date | None]
-    # Photo de dépôt prise par le livreur, et adresse où le colis a réellement été déposé.
-    preuve_livraison_url: Mapped[str | None] = mapped_column(String(300))
-    adresse_depot: Mapped[str | None] = mapped_column(String(200))
+    number: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    status: Mapped[OrderStatus] = mapped_column(String(20))
+    placed_at: Mapped[datetime]
 
-    commande: Mapped[Commande] = relationship(back_populates="colis")
-    evenements: Mapped[list["EvenementColis"]] = relationship(
-        back_populates="colis", order_by="EvenementColis.horodatage"
-    )
+    customer: Mapped[Customer] = relationship(back_populates="orders")
+    lines: Mapped[list["OrderLine"]] = relationship(back_populates="order", order_by="OrderLine.id")
+    invoice: Mapped["Invoice"] = relationship(back_populates="order")
+    shipments: Mapped[list["Shipment"]] = relationship(order_by="Shipment.id")
+    payments: Mapped[list["Payment"]] = relationship(order_by="Payment.id")
+    refunds: Mapped[list["Refund"]] = relationship(order_by="Refund.id")
+    credit_notes: Mapped[list["CreditNote"]] = relationship(order_by="CreditNote.id")
+    actions: Mapped[list["ActionLog"]] = relationship(order_by="ActionLog.id")
 
+    @property
+    def is_shipped(self) -> bool:
+        return self.status in (OrderStatus.SHIPPED, OrderStatus.DELIVERED)
 
-class EvenementColis(Base):
-    __tablename__ = "evenements_colis"
+    @property
+    def paid_cents(self) -> int:
+        return sum(p.amount_cents for p in self.payments if p.status == PaymentStatus.SUCCEEDED)
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    colis_id: Mapped[int] = mapped_column(ForeignKey("colis.id"), index=True)
-    horodatage: Mapped[datetime]
-    statut: Mapped[str] = mapped_column(String(40))
-    lieu: Mapped[str] = mapped_column(String(80))
-
-    colis: Mapped[Colis] = relationship(back_populates="evenements")
+    @property
+    def refunded_cents(self) -> int:
+        return sum(r.amount_cents for r in self.refunds)
 
 
-class Facture(Base):
-    __tablename__ = "factures"
+class OrderLine(Base):
+    __tablename__ = "order_lines"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    numero: Mapped[str] = mapped_column(String(20), unique=True, index=True)
-    commande_id: Mapped[int] = mapped_column(ForeignKey("commandes.id"), index=True)
-    date_emission: Mapped[date]
-    montant_centimes: Mapped[int]
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    quantity: Mapped[int]
+    unit_price_cents: Mapped[int]
 
-    commande: Mapped[Commande] = relationship(back_populates="factures")
-    paiements: Mapped[list["Paiement"]] = relationship(back_populates="facture")
-
-
-class Paiement(Base):
-    __tablename__ = "paiements"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    facture_id: Mapped[int] = mapped_column(ForeignKey("factures.id"), index=True)
-    date_paiement: Mapped[datetime]
-    montant_centimes: Mapped[int]
-    moyen: Mapped[str] = mapped_column(String(20))
-
-    facture: Mapped[Facture] = relationship(back_populates="paiements")
+    order: Mapped[Order] = relationship(back_populates="lines")
+    product: Mapped[Product] = relationship()
 
 
-class Remboursement(Base):
-    __tablename__ = "remboursements"
-    __table_args__ = (UniqueConstraint("cle_idempotence"),)
+class Invoice(Base):
+    __tablename__ = "invoices"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    commande_id: Mapped[int] = mapped_column(ForeignKey("commandes.id"), index=True)
-    montant_centimes: Mapped[int]
-    motif: Mapped[str] = mapped_column(String(200))
-    statut: Mapped[StatutRemboursement] = mapped_column(String(20))
-    date_creation: Mapped[datetime]
-    cle_idempotence: Mapped[str] = mapped_column(String(80))
-    # Identifiant du conseiller qui a validé, obligatoire au-delà du plafond automatique.
-    valide_par: Mapped[str | None] = mapped_column(String(80))
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), unique=True)
+    number: Mapped[str] = mapped_column(String(20), unique=True)
+    issued_at: Mapped[datetime]
+    total_cents: Mapped[int]
 
-    commande: Mapped[Commande] = relationship(back_populates="remboursements")
+    order: Mapped[Order] = relationship(back_populates="invoice")
+
+
+class Shipment(Base):
+    __tablename__ = "shipments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    carrier: Mapped[str] = mapped_column(String(50))
+    tracking_number: Mapped[str] = mapped_column(String(40))
+    status: Mapped[ShipmentStatus] = mapped_column(String(20))
+    shipped_at: Mapped[date | None]
+    expected_at: Mapped[date]
+    delivered_at: Mapped[date | None]
+    is_reshipment: Mapped[bool] = mapped_column(default=False)
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    method: Mapped[str] = mapped_column(String(20))
+    status: Mapped[PaymentStatus] = mapped_column(String(20))
+    amount_cents: Mapped[int]
+    paid_at: Mapped[datetime]
+
+
+class Refund(Base):
+    __tablename__ = "refunds"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    amount_cents: Mapped[int]
+    created_at: Mapped[datetime]
+
+
+class CreditNote(Base):
+    __tablename__ = "credit_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    amount_cents: Mapped[int]
+    created_at: Mapped[datetime]
+
+
+class ActionLog(Base):
+    __tablename__ = "action_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
+    type: Mapped[ActionType] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(String(500))
+    amount_cents: Mapped[int | None]
+    created_at: Mapped[datetime]
+
+
+class Scenario(Base):
+    """Vérité terrain : anomalie cachée d'une commande. Jamais exposée par l'API."""
+
+    __tablename__ = "scenarios"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), unique=True)
+    kind: Mapped[str] = mapped_column(String(30))
+
+    order: Mapped[Order] = relationship()

@@ -1,48 +1,49 @@
+from collections.abc import Iterator
+
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backoffice.db import Base, get_session, make_engine
+from backoffice.db import Base, get_session
 from backoffice.main import app
-from backoffice.seed import charger
+from backoffice.seed import generate
 
 
-@pytest.fixture(scope="session")
-def engine():
-    eng = make_engine("sqlite://")
-    eng.pool = StaticPool(eng.pool._creator)  # une seule connexion : la base en mémoire survit
-
-    # pysqlite gère mal BEGIN et les SAVEPOINT : on les émet nous-mêmes, pour que chaque test
-    # tourne dans une transaction annulée à la fin (recette de la documentation SQLAlchemy).
-    @event.listens_for(eng, "connect")
-    def _sans_autobegin(dbapi_conn, _record):
-        dbapi_conn.isolation_level = None
-
-    @event.listens_for(eng, "begin")
-    def _begin(conn):
-        conn.exec_driver_sql("BEGIN")
-
-    Base.metadata.create_all(eng)
-    with sessionmaker(bind=eng)() as session:
-        charger(session)
-    return eng
+def memory_engine() -> Engine:
+    """Base SQLite en mémoire partagée entre threads (le TestClient tourne dans un autre thread)."""
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    return engine
 
 
-@pytest.fixture()
-def session(engine):
-    connexion = engine.connect()
-    transaction = connexion.begin()
-    s = sessionmaker(bind=connexion, join_transaction_mode="create_savepoint")()
-    yield s
-    s.close()
-    transaction.rollback()
-    connexion.close()
+@pytest.fixture
+def engine() -> Engine:
+    """Base fraîche, générée en profil dev avec la graine par défaut."""
+    engine = memory_engine()
+    with Session(engine) as session:
+        generate(session, "dev")
+    return engine
 
 
-@pytest.fixture()
-def client(session):
-    app.dependency_overrides[get_session] = lambda: session
-    yield TestClient(app)
+@pytest.fixture
+def session(engine: Engine) -> Iterator[Session]:
+    with Session(engine) as session:
+        yield session
+
+
+@pytest.fixture
+def client(engine: Engine) -> Iterator[TestClient]:
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def override() -> Iterator[Session]:
+        with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override
+    with TestClient(app) as test_client:
+        yield test_client
     app.dependency_overrides.clear()

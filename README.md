@@ -1,75 +1,95 @@
-# Bazar Atlas — agent de réclamations multicanal
+# Bazar Atlas
 
-Projet portfolio d'AI Engineer : un e-commerce fictif dont les clients se plaignent par chat web, e-mail et WhatsApp, en français, darija et arabe littéraire. Plan complet : `../plan-projet.md`.
+Agent de réclamation e-commerce. Ce dépôt contient pour l'instant le **back-office simulé** :
+une API REST (FastAPI) sur des données factices (clients, commandes, factures, livraisons,
+paiements), avec des actions de réclamation (remboursement, renvoi, avoir, annulation).
 
-## Structure
+Le développement est piloté par les specs avec [OpenSpec](https://github.com/Fission-AI/OpenSpec) :
+voir `openspec/` et `CLAUDE.md`.
 
-```text
-bazar-atlas/
-├── pyproject.toml            # workspace uv, ruff, pytest
-├── uv.lock
-├── cloudbuild.yaml           # push sur main : tests → image → migration → déploiement
-├── cloudbuild-pr.yaml        # pull request : lint et tests
-├── services/
-│   └── backoffice/           # FastAPI, SQLAlchemy, Alembic
-├── infra/terraform/          # tout l'environnement Google Cloud
-└── docs/adr/                 # décisions d'architecture
-```
+## Prérequis
 
-## Back-office
+- [uv](https://docs.astral.sh/uv/) (installe Python 3.12 automatiquement si besoin)
 
-Clients, produits, commandes, colis (avec un transporteur simulé), factures, paiements, remboursements. Montants en centimes.
-
-Chaque commande porte un **scénario** caché (retard, colis perdu, livré à une mauvaise adresse, produit défectueux, double prélèvement…). C'est la vérité terrain du simulateur et du jeu d'or ; l'API ne l'expose jamais, et un test le vérifie.
-
-Règles appliquées en code, que l'agent ne peut pas contourner :
-
-- un remboursement ne dépasse jamais ce qui reste remboursable sur la commande ;
-- au-delà de 150 € (`BACKOFFICE_PLAFOND_REMBOURSEMENT_AUTO_CENTIMES`), il faut un `valide_par` (un conseiller) ;
-- la même `cle_idempotence` rejouée ne rembourse qu'une fois.
-
-### En local
+## Démarrer
 
 ```bash
-uv sync
-cd services/backoffice
-uv run backoffice-seed --reset                 # SQLite ./backoffice.db, données reproductibles
-uv run uvicorn backoffice.main:app --reload    # http://localhost:8000/docs
+uv sync --all-packages                          # installe tout le workspace
+uv run backoffice-seed --profile dev --reset    # génère ./backoffice.db
+uv run uvicorn backoffice.main:app --reload     # API sur http://localhost:8000/docs
+```
+
+## Données factices
+
+| Profil | Clients | Commandes | Usage |
+|---|---|---|---|
+| `dev` | 50 | 300 | développement, tests |
+| `prod` | 2 000 | 20 000 | volume réaliste (~8 s de génération) |
+
+- Génération reproductible : même profil et même graine (`--seed`, 42 par défaut) donnent les
+  mêmes données. Dates calculées à partir d'une date de référence fixe (1er décembre 2026).
+- `--reset` efface toute la base, actions comprises, avant de régénérer. Sans `--reset`, la
+  commande refuse d'écrire dans une base déjà remplie.
+- Environ 12 % des commandes portent une **anomalie cachée** (retard, colis perdu, article
+  défectueux, double prélèvement, montant prélevé supérieur à la facture). Elle est stockée dans
+  la table `scenarios` et n'est jamais exposée par l'API.
+- La base se choisit avec `BACKOFFICE_DATABASE_URL` (par défaut `sqlite:///./backoffice.db`).
+
+## Qualité
+
+```bash
 uv run pytest
+uv run ruff check . && uv run ruff format --check .
 ```
 
-Avec Postgres : `BACKOFFICE_DATABASE_URL=postgresql+psycopg://user:mdp@localhost/backoffice`, puis `uv run alembic upgrade head && uv run backoffice-seed`.
+## Commandes uv utiles
 
-## Déployer sur Google Cloud
+Le dépôt est un **workspace uv** : un seul `uv.lock` et un seul `.venv` à la racine pour tous les
+packages de `services/`. Inutile d'activer le venv : `uv run` l'utilise automatiquement.
 
-Une seule fois :
+**Installer / synchroniser**
 
 ```bash
-gcloud auth login --update-adc
-gcloud config set project MON_PROJET
-gcloud storage buckets create gs://MON_PROJET-tfstate --location=europe-west1 --uniform-bucket-level-access
-gcloud storage buckets update gs://MON_PROJET-tfstate --versioning
-
-cd infra/terraform
-cp terraform.tfvars.example terraform.tfvars   # à remplir
-terraform init -backend-config="bucket=MON_PROJET-tfstate"
-terraform apply
+uv sync --all-packages             # installe tout le workspace (après un git pull)
+uv sync --all-packages --locked    # idem, échoue si uv.lock n'est plus à jour (CI)
 ```
 
-Puis connecter le dépôt GitHub à Cloud Build (console : Cloud Build > Dépôts), renseigner `github_owner` et refaire `terraform apply` pour créer les déclencheurs. Chaque push sur `main` déploie.
+> `uv sync` sans `--all-packages` n'installe que la racine et désinstalle les dépendances du
+> back-office.
 
-Consulter le back-office déployé (il n'est pas public) :
+**Lancer**
 
 ```bash
-gcloud run services proxy backoffice --region europe-west1   # http://localhost:8080/docs
+uv run backoffice-seed --profile dev --reset            # (re)génère la base
+uv run uvicorn backoffice.main:app --reload             # API : http://localhost:8000/docs
+uv run pytest services/backoffice/tests/test_actions.py -k remboursement   # tests ciblés
+uv run python                                           # shell Python du projet
 ```
 
-## Avancement du jalon 1
+**Qualité de code**
 
-- [x] Dépôt uv, ruff, pytest, modèle d'ADR, ADR-0001
-- [x] Back-office FastAPI, données de départ, migrations Alembic, 16 tests
-- [x] Dockerfile, CI Cloud Build, Terraform (Cloud Run, Cloud SQL, Secret Manager, Artifact Registry, alerte de budget)
-- [ ] Demande de quota GPU (L4, europe-west1)
-- [ ] Simulateur de clients v1
-- [ ] Jeu d'or de 100 réclamations annotées
-- [ ] Mesure de départ de Gemini sur la darija
+```bash
+uv run ruff check . --fix    # lint + corrections automatiques
+uv run ruff format .         # formatage
+```
+
+**Dépendances**
+
+```bash
+uv add <lib> --package backoffice     # dépendance du back-office
+uv add --dev <lib>                    # outil de dev (racine)
+uv remove <lib> --package backoffice
+uv tree                               # arbre des dépendances
+uv lock --upgrade-package <lib>       # met à jour une lib dans uv.lock
+uv lock --upgrade                     # met tout à jour (dans les limites des pyproject.toml)
+```
+
+**Outils ponctuels et dépannage**
+
+```bash
+uvx datasette backoffice.db                  # explorer la base dans le navigateur
+uv pip list                                  # paquets installés dans .venv
+rm -rf .venv && uv sync --all-packages       # repartir d'un venv propre
+uv cache clean                               # vider le cache global (~/.cache/uv)
+uv self update                               # mettre uv à jour
+```

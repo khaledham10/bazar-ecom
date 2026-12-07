@@ -1,471 +1,292 @@
-"""Données de départ réalistes et reproductibles (même graine → mêmes données).
+"""Générateur de données factices reproductibles, et CLI `backoffice-seed`.
 
-Chaque commande reçoit un *scénario* : la vérité terrain que le simulateur de clients et le jeu
-d'or utiliseront (retard, colis perdu, double prélèvement...). L'API ne l'expose jamais.
+Toutes les dates sont calculées à partir d'une date de référence fixe (et non de « maintenant »)
+pour que deux générations avec la même graine soient strictement identiques.
 """
 
 import argparse
 import random
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import select
+from faker import Faker
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from backoffice.config import settings
-from backoffice.db import Base, SessionLocal, engine
+from backoffice.db import Base
 from backoffice.models import (
-    Client,
-    Colis,
-    Commande,
-    EvenementColis,
-    Facture,
-    LigneCommande,
-    Paiement,
-    Produit,
-    Remboursement,
-    StatutColis,
-    StatutCommande,
-    StatutRemboursement,
+    Customer,
+    Invoice,
+    Order,
+    OrderLine,
+    OrderStatus,
+    Payment,
+    PaymentStatus,
+    Product,
+    Scenario,
+    Shipment,
+    ShipmentStatus,
 )
+from backoffice.text import identity_key, normalize
 
-SCENARIOS: dict[str, float] = {
-    "normal_livree": 0.48,
-    "en_preparation": 0.05,
-    "en_transit": 0.08,
-    "retard": 0.10,
-    "perdu": 0.04,
-    "livre_mauvaise_adresse": 0.05,
-    "produit_defectueux": 0.09,
-    "double_prelevement": 0.05,
-    "deja_rembourse": 0.03,
-    "annulee": 0.03,
+DEFAULT_SEED = 42
+REFERENCE_DATE = date(2026, 12, 1)
+ANOMALY_RATE = 0.12
+
+
+@dataclass(frozen=True)
+class Profile:
+    customers: int
+    orders: int
+    products: int
+
+
+PROFILES = {
+    "dev": Profile(customers=50, orders=300, products=40),
+    "prod": Profile(customers=2_000, orders=20_000, products=300),
 }
 
-PRENOMS_FR = [
-    "Camille",
-    "Julien",
-    "Sophie",
-    "Thomas",
-    "Léa",
-    "Nicolas",
-    "Chloé",
-    "Antoine",
-    "Manon",
-    "Hugo",
-    "Élodie",
-    "Mathieu",
-    "Inès",
-    "Lucas",
-    "Sarah",
-    "Maxime",
-]
-NOMS_FR = [
-    "Martin",
-    "Bernard",
-    "Dubois",
-    "Durand",
-    "Lefebvre",
-    "Moreau",
-    "Laurent",
-    "Simon",
-    "Michel",
-    "Garcia",
-    "Roux",
-    "Fournier",
-    "Girard",
-    "Bonnet",
-    "Mercier",
-    "Blanc",
-]
-PRENOMS_MAGHREB = [
-    "Yacine",
-    "Amina",
-    "Karim",
-    "Nadia",
-    "Sofiane",
-    "Leïla",
-    "Mehdi",
-    "Yasmine",
-    "Rachid",
-    "Samira",
-    "Walid",
-    "Imane",
-    "Bilal",
-    "Khadija",
-    "Nassim",
-    "Salma",
-    "Youssef",
-    "Meriem",
-    "Hamza",
-    "Fatima Zahra",
-]
-NOMS_MAGHREB = [
-    "Benali",
-    "Bouzid",
-    "Haddad",
-    "Mansouri",
-    "El Amrani",
-    "Cherif",
-    "Belkacem",
-    "Saidi",
-    "Bennani",
-    "Ait Ahmed",
-    "Kaci",
-    "Ziani",
-    "Tazi",
-    "Benmoussa",
-    "Boudiaf",
-    "Alaoui",
-    "Meziane",
-    "Chaoui",
-]
-VILLES = {
-    "FR": [
-        ("Paris", "75011"),
-        ("Lyon", "69003"),
-        ("Marseille", "13005"),
-        ("Lille", "59000"),
-        ("Toulouse", "31000"),
-        ("Nice", "06000"),
-        ("Saint-Denis", "93200"),
-        ("Montpellier", "34000"),
-        ("Strasbourg", "67000"),
-        ("Nantes", "44000"),
-    ],
-    "DZ": [
-        ("Alger", "16000"),
-        ("Oran", "31000"),
-        ("Constantine", "25000"),
-        ("Annaba", "23000"),
-        ("Tlemcen", "13000"),
-        ("Sétif", "19000"),
-    ],
-    "MA": [
-        ("Casablanca", "20000"),
-        ("Rabat", "10000"),
-        ("Marrakech", "40000"),
-        ("Fès", "30000"),
-        ("Tanger", "90000"),
-        ("Agadir", "80000"),
-    ],
-}
-RUES = [
-    "rue de la République",
-    "avenue Jean Jaurès",
-    "rue Victor Hugo",
-    "boulevard Pasteur",
-    "rue des Oliviers",
-    "avenue Mohammed V",
-    "rue Didouche Mourad",
-    "rue de la Liberté",
-    "boulevard Zerktouni",
-    "rue Larbi Ben M'hidi",
-]
-INDICATIFS = {"FR": "+336", "DZ": "+2135", "MA": "+2126"}
-LANGUES = {  # (fr, darija, ar) selon le pays
-    "FR": (0.70, 0.25, 0.05),
-    "DZ": (0.30, 0.55, 0.15),
-    "MA": (0.30, 0.55, 0.15),
-}
-PRODUITS = [  # nom, catégorie, prix en euros, garantie (mois), délai de retour (jours)
-    ("Smartphone Atlas X2", "téléphonie", 329, 24, 30),
-    ("Écouteurs sans fil Pulse", "téléphonie", 59, 12, 30),
-    ("Coque renforcée X2", "téléphonie", 19, 0, 14),
-    ("Chargeur rapide 65 W", "téléphonie", 35, 12, 30),
-    ("Montre connectée Zen", "téléphonie", 149, 24, 30),
-    ("Ordinateur portable Nomade 14", "informatique", 799, 24, 30),
-    ("Souris ergonomique", "informatique", 39, 12, 30),
-    ("Écran 27 pouces", "informatique", 249, 24, 30),
-    ("Disque SSD externe 1 To", "informatique", 89, 24, 30),
-    ("Clavier mécanique", "informatique", 79, 12, 30),
-    ("Robot cuiseur Saveurs", "électroménager", 279, 24, 30),
-    ("Machine à café expresso", "électroménager", 189, 24, 30),
-    ("Aspirateur sans fil Vent", "électroménager", 219, 24, 30),
-    ("Bouilloire inox", "électroménager", 39, 24, 30),
-    ("Friteuse sans huile", "électroménager", 99, 24, 30),
-    ("Caftan brodé", "mode", 129, 0, 14),
-    ("Djellaba en lin", "mode", 89, 0, 14),
-    ("Baskets Urbain", "mode", 79, 0, 30),
-    ("Sac à main cuir", "mode", 119, 0, 30),
-    ("Veste d'hiver", "mode", 149, 0, 30),
-    ("Service à thé en verre", "maison", 45, 0, 14),
-    ("Tapis berbère 160 x 230", "maison", 259, 0, 14),
-    ("Lampe en cuivre ciselé", "maison", 69, 12, 14),
-    ("Parure de lit coton", "maison", 59, 0, 30),
-    ("Tajine en terre cuite", "maison", 35, 0, 14),
-    ("Huile d'argan bio", "beauté", 25, 0, 14),
-    ("Savon noir et gant", "beauté", 15, 0, 14),
-    ("Sèche-cheveux ionique", "beauté", 69, 24, 30),
-    ("Coffret parfum musc", "beauté", 55, 0, 14),
-    ("Lisseur céramique", "beauté", 49, 24, 30),
-]
-TRANSPORTEURS = [("Colis Rapide", "CR"), ("AtlasExpress", "AX"), ("Relais Plus", "RP")]
-MOYENS = ["carte", "paypal", "virement", "paiement_livraison"]
 
-NB_CLIENTS = 80
-NB_COMMANDES = 260
+class AnomalyKind:
+    LATE_DELIVERY = "late_delivery"
+    LOST_PARCEL = "lost_parcel"
+    DEFECTIVE_PRODUCT = "defective_product"
+    DOUBLE_CHARGE = "double_charge"
+    OVERCHARGE = "overcharge"
+
+    ALL = (LATE_DELIVERY, LOST_PARCEL, DEFECTIVE_PRODUCT, DOUBLE_CHARGE, OVERCHARGE)
 
 
-def _date(ref: date, jours_avant: int) -> date:
-    return ref - timedelta(days=jours_avant)
+CARRIERS = ("Colissimo", "Chronopost", "Mondial Relay", "DPD", "GLS")
+PAYMENT_METHODS = ("card", "card", "card", "paypal", "bank_transfer")
+PRODUCT_BASES = (
+    "Théière en fonte",
+    "Lampe de chevet",
+    "Plaid en laine",
+    "Coussin brodé",
+    "Tapis berbère",
+    "Panier tressé",
+    "Vase en céramique",
+    "Miroir rotin",
+    "Bougie parfumée",
+    "Service à thé",
+    "Tajine décoratif",
+    "Pouf en cuir",
+    "Lanterne en métal",
+    "Plateau en bois",
+    "Couverture coton",
+    "Savon d'Alep",
+    "Huile d'argan",
+    "Sac en paille",
+    "Babouches",
+    "Assiette peinte",
+)
+PRODUCT_VARIANTS = ("naturel", "bleu", "terracotta", "noir", "ivoire", "vert", "ocre", "doré")
+PRODUCT_SIZES = ("petit modèle", "modèle moyen", "grand modèle")
 
 
-def _horodatage(jour: date, rng: random.Random) -> datetime:
-    return datetime.combine(jour, time(rng.randint(7, 20), rng.randint(0, 59)))
+def _datetime_on(day: date, rng: random.Random) -> datetime:
+    return datetime.combine(day, time(rng.randint(7, 22), rng.randint(0, 59), rng.randint(0, 59)))
 
 
-def _adresse(rng: random.Random, pays: str) -> tuple[str, str]:
-    ville, cp = rng.choice(VILLES[pays])
-    return f"{rng.randint(1, 180)} {rng.choice(RUES)}, {cp} {ville}", ville
-
-
-def creer_clients(session: Session, rng: random.Random, ref: date) -> list[Client]:
-    clients = []
-    for i in range(1, NB_CLIENTS + 1):
-        pays = rng.choices(["FR", "DZ", "MA"], weights=[0.6, 0.22, 0.18])[0]
-        maghreb = pays != "FR" or rng.random() < 0.45
-        prenom = rng.choice(PRENOMS_MAGHREB if maghreb else PRENOMS_FR)
-        nom = rng.choice(NOMS_MAGHREB if maghreb else NOMS_FR)
-        langue = rng.choices(["fr", "darija", "ar"], weights=LANGUES[pays])[0]
-        if not maghreb:
-            langue = "fr"
-        _, ville = _adresse(rng, pays)
-        email_local = f"{prenom}.{nom}".lower().replace(" ", "").replace("'", "")
-        for a, b in (("é", "e"), ("è", "e"), ("ï", "i"), ("ë", "e")):
-            email_local = email_local.replace(a, b)
-        client = Client(
-            prenom=prenom,
-            nom=nom,
-            email=f"{email_local}{i}@exemple.test",
-            telephone=f"{INDICATIFS[pays]}{rng.randint(10_000_000, 99_999_999)}",
-            langue_preferee=langue,
-            ville=ville,
-            pays=pays,
-            date_inscription=_date(ref, rng.randint(100, 900)),
-        )
-        clients.append(client)
-    session.add_all(clients)
-    return clients
-
-
-def creer_produits(session: Session, rng: random.Random) -> list[Produit]:
-    produits = [
-        Produit(
-            nom=nom,
-            categorie=cat,
-            prix_centimes=prix * 100 - 1,  # 328,99 €, 58,99 €...
-            garantie_mois=garantie,
-            delai_retour_jours=retour,
-            stock=rng.randint(0, 120),
-        )
-        for nom, cat, prix, garantie, retour in PRODUITS
+def _products(profile: Profile, rng: random.Random) -> list[Product]:
+    names = [
+        f"{base} {variant}, {size}"
+        for base in PRODUCT_BASES
+        for variant in PRODUCT_VARIANTS
+        for size in PRODUCT_SIZES
     ]
-    session.add_all(produits)
-    return produits
+    chosen = rng.sample(names, profile.products)
+    return [
+        Product(sku=f"SKU-{i:05d}", name=name, price_cents=rng.randint(5, 300) * 100 - 1)
+        for i, name in enumerate(chosen, start=1)
+    ]
 
 
-def _evenements(colis: Colis, rng: random.Random, ville: str, ref: date) -> list[EvenementColis]:
-    evts = []
-    if colis.date_expedition is None:
-        return [
-            EvenementColis(
-                horodatage=_horodatage(_date(ref, 1), rng),
-                statut="préparation en entrepôt",
-                lieu="Entrepôt Marseille",
+def _customers(profile: Profile, fake: Faker) -> list[Customer]:
+    customers = []
+    for i in range(1, profile.customers + 1):
+        first, last = fake.first_name(), fake.last_name()
+        local = normalize(f"{first}.{last}").replace(" ", "-")
+        customers.append(
+            Customer(
+                first_name=first,
+                last_name=last,
+                email=f"{local}.{i}@{fake.free_email_domain()}",
+                phone=fake.phone_number(),
+                address=fake.street_address(),
+                postal_code=fake.postcode(),
+                city=fake.city(),
+                search_key=identity_key(first, last),
             )
-        ]
-    jour = colis.date_expedition
-    evts.append(
-        EvenementColis(
-            horodatage=_horodatage(jour, rng), statut="pris en charge", lieu="Entrepôt Marseille"
+        )
+    return customers
+
+
+def _shipment(order: Order, placed: date, kind: str | None, rng: random.Random) -> Shipment:
+    carrier = rng.choice(CARRIERS)
+    tracking = f"{carrier[:2].upper()}{rng.randint(10**9, 10**10 - 1)}"
+    shipped = placed + timedelta(days=rng.randint(1, 2))
+    expected = shipped + timedelta(days=rng.randint(2, 4))
+
+    if kind in (AnomalyKind.LATE_DELIVERY, AnomalyKind.LOST_PARCEL):
+        order.status = OrderStatus.SHIPPED
+        return Shipment(
+            carrier=carrier,
+            tracking_number=tracking,
+            status=ShipmentStatus.IN_TRANSIT,
+            shipped_at=shipped,
+            expected_at=expected,
+            delivered_at=None,
+        )
+    if shipped > REFERENCE_DATE:
+        order.status = OrderStatus.PAID
+        return Shipment(
+            carrier=carrier,
+            tracking_number=tracking,
+            status=ShipmentStatus.PREPARING,
+            shipped_at=None,
+            expected_at=expected,
+            delivered_at=None,
+        )
+    if expected > REFERENCE_DATE:
+        order.status = OrderStatus.SHIPPED
+        return Shipment(
+            carrier=carrier,
+            tracking_number=tracking,
+            status=ShipmentStatus.IN_TRANSIT,
+            shipped_at=shipped,
+            expected_at=expected,
+            delivered_at=None,
+        )
+    order.status = OrderStatus.DELIVERED
+    delivered = expected - timedelta(days=rng.randint(0, 1))
+    return Shipment(
+        carrier=carrier,
+        tracking_number=tracking,
+        status=ShipmentStatus.DELIVERED,
+        shipped_at=shipped,
+        expected_at=expected,
+        delivered_at=max(delivered, shipped),
+    )
+
+
+def _placed_day(kind: str | None, rng: random.Random) -> date:
+    """Date de commande compatible avec l'anomalie (les faits doivent la rendre observable)."""
+    if kind == AnomalyKind.LOST_PARCEL:
+        days_ago = rng.randint(25, 60)  # expédié il y a longtemps, jamais livré
+    elif kind == AnomalyKind.LATE_DELIVERY:
+        days_ago = rng.randint(10, 14)  # date de livraison prévue dépassée de quelques jours
+    elif kind is not None:
+        days_ago = rng.randint(10, 180)  # déjà livrée
+    else:
+        days_ago = rng.randint(0, 180)
+    return REFERENCE_DATE - timedelta(days=days_ago)
+
+
+def _payments(total: int, placed_at: datetime, kind: str | None, rng: random.Random) -> list:
+    payments = []
+    method = rng.choice(PAYMENT_METHODS)
+    if kind is None and rng.random() < 0.05:  # bruit réaliste : une tentative refusée
+        payments.append(
+            Payment(
+                method=method, status=PaymentStatus.FAILED, amount_cents=total, paid_at=placed_at
+            )
+        )
+    charged = total + rng.randint(5, 30) * 100 if kind == AnomalyKind.OVERCHARGE else total
+    paid_at = placed_at + timedelta(minutes=1)
+    payments.append(
+        Payment(
+            method=method, status=PaymentStatus.SUCCEEDED, amount_cents=charged, paid_at=paid_at
         )
     )
-    jour += timedelta(days=1)
-    evts.append(
-        EvenementColis(
-            horodatage=_horodatage(jour, rng), statut="en transit", lieu="Plateforme régionale"
-        )
-    )
-    if colis.statut == StatutColis.EN_RETARD:
-        evts.append(
-            EvenementColis(
-                horodatage=_horodatage(jour + timedelta(days=2), rng),
-                statut="retard : incident d'acheminement",
-                lieu="Plateforme régionale",
+    if kind == AnomalyKind.DOUBLE_CHARGE:
+        payments.append(
+            Payment(
+                method=method,
+                status=PaymentStatus.SUCCEEDED,
+                amount_cents=charged,
+                paid_at=paid_at + timedelta(seconds=rng.randint(5, 90)),
             )
         )
-    elif colis.statut == StatutColis.PERDU:
-        evts.append(
-            EvenementColis(
-                horodatage=_horodatage(jour + timedelta(days=1), rng),
-                statut="anomalie : colis non localisé",
-                lieu="Plateforme régionale",
-            )
-        )
-    elif colis.statut == StatutColis.LIVRE and colis.date_livraison:
-        evts.append(
-            EvenementColis(
-                horodatage=_horodatage(colis.date_livraison, rng),
-                statut="en cours de livraison",
-                lieu=ville,
-            )
-        )
-        evts.append(
-            EvenementColis(
-                horodatage=_horodatage(colis.date_livraison, rng), statut="livré", lieu=ville
-            )
-        )
-    return evts
+    return payments
 
 
-def creer_commandes(
-    session: Session, rng: random.Random, ref: date, clients: list[Client], produits: list[Produit]
-) -> None:
-    # Quotas fixes plutôt que tirage libre : chaque scénario est présent, dans les proportions
-    # prévues, quelle que soit la graine.
-    tirage = [
-        nom for nom, part in SCENARIOS.items() for _ in range(max(3, round(part * NB_COMMANDES)))
-    ]
-    tirage = (tirage * 2)[:NB_COMMANDES]
-    rng.shuffle(tirage)
-    for i, scenario in enumerate(tirage, start=1):
-        client = rng.choice(clients)
-        anciennete = {
-            "en_preparation": rng.randint(0, 1),
-            "en_transit": rng.randint(2, 4),
-            "retard": rng.randint(8, 15),
-            "perdu": rng.randint(18, 30),
-        }.get(scenario, rng.randint(6, 90))
-        date_commande = _date(ref, anciennete)
-        adresse, ville = _adresse(rng, client.pays)
+def generate(session: Session, profile_name: str = "dev", seed: int = DEFAULT_SEED) -> None:
+    """Remplit une base vide avec les données du profil demandé."""
+    profile = PROFILES[profile_name]
+    rng = random.Random(seed)
+    fake = Faker("fr_FR")
+    fake.seed_instance(seed)
 
-        lignes = []
-        for produit in rng.sample(produits, k=rng.choices([1, 2, 3], weights=[6, 3, 1])[0]):
-            lignes.append(
-                LigneCommande(
-                    produit_id=produit.id,
-                    quantite=rng.choice([1, 1, 1, 2]),
-                    prix_unitaire_centimes=produit.prix_centimes,
+    products = _products(profile, rng)
+    customers = _customers(profile, fake)
+    session.add_all(products)
+    session.add_all(customers)
+
+    anomaly_count = round(profile.orders * ANOMALY_RATE)
+    anomalies = dict.fromkeys(rng.sample(range(profile.orders), anomaly_count))
+    for index in anomalies:
+        anomalies[index] = rng.choice(AnomalyKind.ALL)
+
+    drafts = []
+    for index in range(profile.orders):
+        kind = anomalies.get(index)
+        placed_at = _datetime_on(_placed_day(kind, rng), rng)
+        drafts.append((placed_at, kind, rng.choice(customers)))
+    drafts.sort(key=lambda draft: draft[0])  # numéros croissants dans le temps
+
+    for sequence, (placed_at, kind, customer) in enumerate(drafts, start=1):
+        order = Order(
+            number=f"BA-{placed_at.year}-{sequence:06d}",
+            customer=customer,
+            status=OrderStatus.PAID,
+            placed_at=placed_at,
+        )
+        for product in rng.sample(products, rng.randint(1, 4)):
+            order.lines.append(
+                OrderLine(
+                    product=product,
+                    quantity=rng.randint(1, 3),
+                    unit_price_cents=product.price_cents,
                 )
             )
-        montant = sum(ligne.quantite * ligne.prix_unitaire_centimes for ligne in lignes)
-
-        statut_commande = {
-            "en_preparation": StatutCommande.EN_PREPARATION,
-            "en_transit": StatutCommande.EXPEDIEE,
-            "retard": StatutCommande.EXPEDIEE,
-            "perdu": StatutCommande.EXPEDIEE,
-            "annulee": StatutCommande.ANNULEE,
-        }.get(scenario, StatutCommande.LIVREE)
-
-        commande = Commande(
-            reference=f"BA-{2026}{i:05d}",
-            client_id=client.id,
-            date_commande=date_commande,
-            statut=statut_commande,
-            montant_total_centimes=montant,
-            adresse_livraison=adresse,
-            scenario=scenario,
-            lignes=lignes,
+        total = sum(line.quantity * line.unit_price_cents for line in order.lines)
+        order.invoice = Invoice(
+            number=f"FA-{placed_at.year}-{sequence:06d}", issued_at=placed_at, total_cents=total
         )
-        session.add(commande)
+        order.shipments.append(_shipment(order, placed_at.date(), kind, rng))
+        order.payments.extend(_payments(total, placed_at, kind, rng))
+        session.add(order)
+        if kind is not None:
+            session.add(Scenario(order=order, kind=kind))
 
-        if scenario != "annulee":
-            nom_t, prefixe = rng.choice(TRANSPORTEURS)
-            expedie = None if scenario == "en_preparation" else date_commande + timedelta(days=1)
-            prevue = None if expedie is None else expedie + timedelta(days=3)
-            statut_colis = {
-                "en_preparation": StatutColis.PREPARE,
-                "en_transit": StatutColis.EN_TRANSIT,
-                "retard": StatutColis.EN_RETARD,
-                "perdu": StatutColis.PERDU,
-            }.get(scenario, StatutColis.LIVRE)
-            livre = None
-            if statut_colis == StatutColis.LIVRE and prevue is not None:
-                livre = min(prevue + timedelta(days=rng.randint(-1, 1)), ref)
-            colis = Colis(
-                numero_suivi=f"{prefixe}{i:08d}",
-                commande=commande,
-                transporteur=nom_t,
-                statut=statut_colis,
-                date_expedition=expedie,
-                date_livraison_prevue=prevue,
-                date_livraison=livre,
-            )
-            if livre is not None:
-                colis.preuve_livraison_url = (
-                    f"https://preuves.exemple.test/{colis.numero_suivi}.jpg"
-                )
-                colis.adresse_depot = adresse
-                if scenario == "livre_mauvaise_adresse":
-                    autre, _ = _adresse(rng, client.pays)
-                    colis.adresse_depot = autre
-            colis.evenements = _evenements(colis, rng, ville, ref)
-            session.add(colis)
-
-        facture = Facture(
-            numero=f"F-{2026}{i:05d}",
-            commande=commande,
-            date_emission=date_commande,
-            montant_centimes=montant,
-        )
-        moyen = rng.choice(MOYENS if client.pays != "FR" else MOYENS[:3])
-        paye_le = _horodatage(date_commande, rng)
-        facture.paiements = [Paiement(date_paiement=paye_le, montant_centimes=montant, moyen=moyen)]
-        if scenario == "double_prelevement":
-            facture.paiements.append(
-                Paiement(
-                    date_paiement=paye_le + timedelta(minutes=rng.randint(1, 3)),
-                    montant_centimes=montant,
-                    moyen=moyen,
-                )
-            )
-        session.add(facture)
-
-        if scenario in ("deja_rembourse", "annulee"):
-            session.add(
-                Remboursement(
-                    commande=commande,
-                    montant_centimes=montant,
-                    motif="annulation" if scenario == "annulee" else "produit retourné",
-                    statut=StatutRemboursement.EFFECTUE,
-                    date_creation=_horodatage(
-                        date_commande + timedelta(days=rng.randint(1, 5)), rng
-                    ),
-                    cle_idempotence=f"seed-{i}",
-                    valide_par="seed",
-                )
-            )
-
-
-def charger(session: Session, graine: int | None = None, ref: date | None = None) -> None:
-    rng = random.Random(settings.graine if graine is None else graine)
-    ref = ref or settings.date_reference
-    clients = creer_clients(session, rng, ref)
-    produits = creer_produits(session, rng)
-    session.flush()
-    creer_commandes(session, rng, ref, clients, produits)
     session.commit()
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Charge les données de départ du back-office.")
-    parser.add_argument(
-        "--reset",
-        action="store_true",
-        help="supprime et recrée toutes les tables (développement uniquement)",
-    )
-    args = parser.parse_args()
+def reset(engine: Engine) -> None:
+    """Supprime toutes les tables (données et actions comprises) puis les recrée vides."""
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Génère les données factices du back-office.")
+    parser.add_argument("--profile", choices=sorted(PROFILES), default="dev")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument("--reset", action="store_true", help="efface la base avant de générer")
+    args = parser.parse_args(argv)
+
+    from backoffice.db import SessionLocal, engine
+
     if args.reset:
-        Base.metadata.drop_all(engine)
+        reset(engine)
+    else:
         Base.metadata.create_all(engine)
     with SessionLocal() as session:
-        if session.scalar(select(Client.id).limit(1)) is not None:
-            print("La base contient déjà des données : rien à faire (utiliser --reset en local).")
-            return
-        charger(session)
-        print(f"{NB_CLIENTS} clients, {len(PRODUITS)} produits, {NB_COMMANDES} commandes chargés.")
-
-
-if __name__ == "__main__":
-    main()
+        if session.scalar(select(func.count()).select_from(Order)):
+            parser.error("la base contient déjà des données : relancez avec --reset")
+        generate(session, args.profile, args.seed)
+        orders = session.scalar(select(func.count()).select_from(Order))
+        customers = session.scalar(select(func.count()).select_from(Customer))
+    print(f"Profil {args.profile} (graine {args.seed}) : {customers} clients, {orders} commandes.")
