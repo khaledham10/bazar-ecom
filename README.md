@@ -19,6 +19,33 @@ uv run backoffice-seed --profile dev --reset    # génère ./backoffice.db
 uv run uvicorn backoffice.main:app --reload     # API sur http://localhost:8000/docs
 ```
 
+## Docker
+
+L'image contient l'API et une base **profil prod** (2 000 clients, 20 000 commandes) générée au
+build : l'API répond dès le démarrage. **Chaque démarrage repart de cette base** (y compris
+`docker restart`) : les actions effectuées ne survivent pas à un redémarrage.
+
+Construire et lancer en local (image `linux/amd64`, émulée sur Mac Apple Silicon) :
+
+```bash
+docker build --platform linux/amd64 -f services/backoffice/Dockerfile -t bazar-backoffice .
+docker run --rm --platform linux/amd64 -p 8080:8080 bazar-backoffice   # http://localhost:8080/docs
+```
+
+Récupérer l'image publiée par la CI (dépôt privé : connexion requise, token avec `read:packages`) :
+
+```bash
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u khaledham10 --password-stdin
+docker run --rm --platform linux/amd64 -p 8080:8080 ghcr.io/khaledham10/bazar-ecom:latest
+# ou une version précise : ghcr.io/khaledham10/bazar-ecom:snapshot-<sha court>
+```
+
+## Intégration continue
+
+À chaque push sur `main`, `.github/workflows/ci.yml` lance `ruff check`, `ruff format --check`
+et `pytest`, puis, si tout passe, construit l'image, la vérifie (`/health` et une commande) et la
+publie sur GHCR avec les tags `snapshot-<sha court>` et `latest`.
+
 ## Données factices
 
 | Profil | Clients | Commandes | Usage |
