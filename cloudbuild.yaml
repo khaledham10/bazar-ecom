@@ -1,0 +1,45 @@
+# Déclenché à chaque push sur main : tests, image, migration de la base, déploiement.
+substitutions:
+  _REGION: europe-west1
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/bazar-atlas/backoffice:${SHORT_SHA}
+
+steps:
+  - id: lint-et-tests
+    name: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        uv sync --frozen
+        uv run ruff check .
+        uv run ruff format --check .
+        cd services/backoffice && uv run pytest
+
+  - id: image
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "services/backoffice/Dockerfile", "-t", "${_IMAGE}", "."]
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_IMAGE}"]
+
+  # La base est migrée AVANT de déployer le code qui en dépend.
+  - id: migration
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        gcloud run jobs update backoffice-migrate --image=${_IMAGE} --region=${_REGION}
+        gcloud run jobs execute backoffice-migrate --region=${_REGION} --wait
+
+  - id: deploiement
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ["run", "deploy", "backoffice", "--image=${_IMAGE}", "--region=${_REGION}"]
+
+images: ["${_IMAGE}"]
+options:
+  logging: CLOUD_LOGGING_ONLY

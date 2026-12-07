@@ -1,0 +1,4 @@
+project_id      = "mon-projet-bazar-atlas"
+billing_account = "XXXXXX-XXXXXX-XXXXXX"
+budget_eur      = 50
+github_owner    = "mon-compte-github"
