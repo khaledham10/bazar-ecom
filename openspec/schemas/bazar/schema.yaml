@@ -117,5 +117,7 @@ apply:
   tracks: tasks.md
   instruction: |
     Lis proposal, specs et design, traite les tâches dans l'ordre et coche-les au fur et à mesure.
+    Avant d'écrire du code, charge les skills `clean-code` et `solid` (Skill tool) et applique-les ;
+    repasse leurs checklists avant de rendre la main.
     Respecte la conception ; si elle doit changer, arrête-toi et propose de mettre à jour le changement.
     En cas de blocage ou de doute, pose la question.

@@ -37,3 +37,5 @@ Cycle d'un changement :
 - Artefacts OpenSpec et documentation rédigés **en français**. Les titres structurels OpenSpec et
   les mots-clés SHALL/MUST restent en anglais.
 - Ne pas committer ni pousser sans demande explicite.
+- Qualité du code : appliquer les skills `clean-code` et `solid` à toute conception, implémentation
+  et revue de code.
