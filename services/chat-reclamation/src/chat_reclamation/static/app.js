@@ -171,7 +171,8 @@ function messageBody(message) {
     audio: () => mediaNode("audio", message.media_url, message.content.voice ? "🎤 vocal" : "🎵 audio"),
     document: () => linkNode(message.media_url, `📄 ${message.filename}`),
   };
-  if (renderers[message.type]) body.append(renderers[message.type]());
+  if (renderers[message.type] && message.media_url) body.append(renderers[message.type]());
+  else if (message.filename) body.append(textNode(`📎 ${message.filename} (non enregistré)`));
   if (message.content.text) {
     const text = textNode(message.content.text);
     if (message.type !== "text") text.className = "caption";
@@ -210,13 +211,18 @@ function statusLine(message) {
   const time = new Date(message.sent_at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
   const mark = message.is_accepted ? "✓" : message.is_accepted === false ? "✗" : "…";
   line.append(textNode(`${time} ${mark} ${message.status_detail}`));
+  if (message.type !== "text") {
+    // Le chat ne garde pas les fichiers : un média refusé doit être joint de nouveau.
+    if (message.is_accepted === false) line.append(textNode("joignez de nouveau le fichier"));
+    return line;
+  }
   const resend = document.createElement("button");
   resend.className = "secondary";
   resend.textContent = "renvoyer";
   resend.title = "Renvoyer le même message (même identifiant)";
   resend.addEventListener("click", async () => {
     resend.disabled = true;
-    await api(`/api/messages/${message.id}/resend`, { method: "POST" });
+    await api(`/api/claims/${state.orderId}/messages/${message.id}/resend`, { method: "POST" });
     await loadMessages();
   });
   line.append(resend);

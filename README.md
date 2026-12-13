@@ -26,8 +26,9 @@ uv run uvicorn backoffice.main:app --reload     # API sur http://localhost:8000/
 | Back-office `bazar-ecom` | https://bazar-ecom-418465047217.europe-west1.run.app | [`/docs`](https://bazar-ecom-418465047217.europe-west1.run.app/docs) |
 | Chat `chat-reclamation` | https://chat-reclamation-418465047217.europe-west1.run.app | [`/docs`](https://chat-reclamation-418465047217.europe-west1.run.app/docs) |
 
-Les bases SQLite sont dans les conteneurs : on les consulte par l'API (Swagger), pas
-directement. Le back-office repart de sa base de démo à chaque démarrage ; le chat repart vide.
+Le back-office garde sa base SQLite dans le conteneur : on la consulte par l'API (Swagger), et
+elle repart de la base de démo à chaque démarrage. Le chat stocke ses réclamations dans
+**Firestore** (console GCP → Firestore → `claims`), conservées 1 an.
 
 ```bash
 U=https://chat-reclamation-418465047217.europe-west1.run.app
@@ -35,7 +36,7 @@ curl -sS $U/api/claims                                  # réclamations
 curl -sS $U/api/claims/BA-2026-018977/messages          # messages d'une réclamation
 ```
 
-Explorer une base en local : `uvx datasette backoffice.db` (ou `services/chat-reclamation/.data/chat.db`).
+Explorer la base du back-office en local : `uvx datasette backoffice.db`.
 
 ## Docker
 
@@ -73,23 +74,23 @@ Il y a deux façons d'ouvrir une réclamation :
 uv run --all-packages uvicorn chat_reclamation.main:app --port 8001   # http://localhost:8001
 ```
 
-- **Prérequis** : `gcloud` connecté. Le secret `chat-shared-secret` est lu dans Secret Manager
-  au démarrage.
+- **Prérequis** : `gcloud auth application-default login`. Le secret `chat-shared-secret` est lu
+  dans Secret Manager au démarrage ; en local aussi, le chat utilise la vraie base Firestore.
 - **Réglages** (variables `CHAT_*`) : `WEBHOOK_URL`, `BACKOFFICE_URL` (Cloud Run par défaut),
-  `SHARED_SECRET` (prioritaire), `DATA_DIR`.
-- **Données locales** (réclamations, copies des médias) : `services/chat-reclamation/.data/`,
-  ignoré par git.
+  `GCP_PROJECT`, `SHARED_SECRET` (prioritaire).
+- **Stockage** : réclamations et messages dans Firestore (`claims/{commande}/messages/{id}`),
+  supprimés après 1 an. Aucune copie des fichiers : un média accepté s'affiche depuis son lien
+  `gs://` (bucket du webhook) ; un média refusé doit être joint de nouveau.
 - **Image** : `docker build --platform linux/amd64 -f services/chat-reclamation/Dockerfile -t chat-reclamation .`
-  Sur Cloud Run, les données du chat sont perdues au redémarrage d'une instance. Les médias,
-  eux, restent dans Cloud Storage.
 
 ### Déploiement sur Cloud Run
 
 Page publique : https://chat-reclamation-418465047217.europe-west1.run.app
 
 L'infrastructure est décrite dans `infra/terraform/` (état `gs://metal-calculus-508111-p8-tfstate/bazar-atlas`) :
-compte `chat-reclamation-run` (lecteur du seul secret `chat-shared-secret`), service `chat-reclamation`
-(port `h2c`, 1 instance, 2 Gio, 300 s) public. Le secret appartient au Terraform du dépôt
+base Firestore `(default)` (`europe-west1`, TTL sur `expire_at`), compte `chat-reclamation-run`
+(lecteur du secret `chat-shared-secret` et du bucket des médias, utilisateur Firestore), service
+`chat-reclamation` (port `h2c`, 3 instances, 1 Gio, 300 s) public. Le secret appartient au Terraform du dépôt
 `whatsapp-webhook` : il est seulement lu ici.
 
 ```bash

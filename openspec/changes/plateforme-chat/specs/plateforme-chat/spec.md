@@ -53,17 +53,22 @@ l'ordre. Un fichier hors type ou de plus de 100 Mo MUST être refusé avant envo
 - **THEN** elle est refusée avec la raison et rien n'est envoyé
 
 ### Requirement: Statut et renvoi
-Chaque message SHALL afficher s'il a été accepté ou la raison du refus ; « renvoyer » MUST
-retransmettre le même message, avec le même identifiant.
+Chaque message SHALL afficher s'il a été accepté ou la raison du refus. « Renvoyer » MUST
+retransmettre un texte avec le même identifiant ; un média refusé MUST être joint de nouveau.
 
-#### Scenario: Webhook en erreur puis renvoi
-- **WHEN** un message refusé (5xx) est renvoyé et accepté
+#### Scenario: Texte en erreur puis renvoi
+- **WHEN** un texte refusé (5xx) est renvoyé et accepté
 - **THEN** il apparaît une seule fois, accepté
 
-### Requirement: Conservation locale
-Conversations, messages et médias SHALL survivre à un redémarrage ; « vider » MUST supprimer les
-messages et médias d'une seule conversation.
+#### Scenario: Média refusé
+- **WHEN** l'envoi d'une photo est refusé
+- **THEN** le chat affiche la raison et invite à joindre de nouveau le fichier
+
+### Requirement: Conservation
+Conversations et messages SHALL survivre à un redémarrage et être supprimés après 1 an. Un média
+accepté SHALL s'afficher depuis le stockage du webhook. « Vider » MUST effacer les messages d'une
+seule conversation.
 
 #### Scenario: Redémarrage
 - **WHEN** le chat redémarre
-- **THEN** les conversations et leurs médias sont toujours affichés
+- **THEN** les conversations, leurs messages et les médias acceptés sont toujours affichés

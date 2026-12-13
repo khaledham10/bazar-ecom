@@ -6,14 +6,18 @@ from chat_doubles import (
     ORDER_ID,
     OTHER_ORDER_ID,
     FakeBackoffice,
-    RecordingSender,
     make_service,
 )
 
 from chat_reclamation.backoffice_client import BackofficeUnavailableError
 from chat_reclamation.claim import InvalidOrderNumberError
-from chat_reclamation.media import Attachment, MediaKind, MediaRejectedError
-from chat_reclamation.service import ClaimNotFoundError, MediaUpload, OrderNotFoundError
+from chat_reclamation.media import Attachment, MediaKind, MediaRejectedError, MediaUnavailableError
+from chat_reclamation.service import (
+    ClaimNotFoundError,
+    MediaResendError,
+    MediaUpload,
+    OrderNotFoundError,
+)
 from chat_reclamation.webhook_client import DeliveryResult
 
 PHOTO = MediaUpload(MediaKind.IMAGE, Attachment(b"jpeg", "image/jpeg", "photo.jpg"), "abîmé")
@@ -53,8 +57,8 @@ def test_unknown_customer_finds_nothing(service):
     assert service.find_customers("Personne", "Inconnu") == []
 
 
-def test_unreachable_backoffice_opens_nothing(data_dir, sender):
-    service = make_service(data_dir, sender, FakeBackoffice(is_down=True))
+def test_unreachable_backoffice_opens_nothing(store, sender):
+    service = make_service(store, sender, FakeBackoffice(is_down=True))
 
     with pytest.raises(BackofficeUnavailableError):
         service.open_claim(ORDER_ID)
@@ -112,43 +116,65 @@ def test_too_heavy_file_is_not_sent(service, sender):
     assert sender.sent == []
 
 
-def test_resend_after_a_server_error_keeps_a_single_accepted_message(service, sender):
+def test_text_resent_after_a_server_error_stays_a_single_accepted_message(service, sender):
     service.open_claim(ORDER_ID)
     sender.result = DeliveryResult(is_accepted=False, detail="erreur du webhook (500)")
-    first = service.send_media(ORDER_ID, PHOTO)
+    first = service.send_text(ORDER_ID, "colis abîmé")
     sender.result = DeliveryResult(is_accepted=True, detail="accepté (200)")
 
-    resent = service.resend(first.id)
+    resent = service.resend(ORDER_ID, first.id)
 
     assert sender.sent[0] == sender.sent[1]
     assert resent.is_accepted is True
     assert len(service.messages(ORDER_ID)) == 1
 
 
-def test_claims_survive_a_restart(service, sender, data_dir):
+def test_accepted_photo_is_shown_from_its_link(service):
     service.open_claim(ORDER_ID)
     sent = service.send_media(ORDER_ID, PHOTO)
 
-    restarted = make_service(data_dir, RecordingSender())
+    chunks, mime_type = service.media(ORDER_ID, sent.id)
+
+    assert sent.gcs_uri == f"gs://demo-chat-media/{ORDER_ID}/{sent.id}"
+    assert (b"".join(chunks), mime_type) == (b"jpeg", "image/jpeg")
+
+
+def test_refused_photo_has_no_link_and_must_be_attached_again(service, sender):
+    service.open_claim(ORDER_ID)
+    sender.result = DeliveryResult(is_accepted=False, detail="erreur du webhook (500)")
+
+    refused = service.send_media(ORDER_ID, PHOTO)
+
+    assert refused.gcs_uri is None
+    with pytest.raises(MediaResendError):
+        service.resend(ORDER_ID, refused.id)
+    with pytest.raises(MediaUnavailableError):
+        service.media(ORDER_ID, refused.id)
+
+
+def test_claims_and_media_survive_a_restart(service, store, sender):
+    service.open_claim(ORDER_ID)
+    sent = service.send_media(ORDER_ID, PHOTO)
+
+    restarted = make_service(store, sender)
 
     [message] = restarted.messages(ORDER_ID)
-    path, mime_type = restarted.media_file(sent.id)
-    assert (path.read_bytes(), mime_type) == (b"jpeg", "image/jpeg")
+    chunks, _ = restarted.media(ORDER_ID, sent.id)
     assert message.content == sent.content
+    assert b"".join(chunks) == b"jpeg"
 
 
-def test_clearing_removes_messages_and_media_of_one_claim_only(service, data_dir):
+def test_clearing_empties_one_claim_and_keeps_files_in_storage(service, sender):
     service.open_claim(ORDER_ID)
     service.open_claim(OTHER_ORDER_ID)
     cleared = service.send_media(ORDER_ID, PHOTO)
-    kept = service.send_media(OTHER_ORDER_ID, PHOTO)
+    service.send_media(OTHER_ORDER_ID, PHOTO)
 
     service.clear(ORDER_ID)
 
     assert service.messages(ORDER_ID) == []
-    assert not (data_dir / "media" / cleared.id).exists()
     assert len(service.messages(OTHER_ORDER_ID)) == 1
-    assert (data_dir / "media" / kept.id).exists()
+    assert cleared.gcs_uri in sender.objects
 
 
 def test_sending_without_a_claim_is_refused(service):

@@ -1,13 +1,16 @@
-"""Médias : familles de types acceptées, plafond de taille, stockage local par message."""
+"""Médias : familles de types acceptées, plafond de taille, lecture depuis Cloud Storage."""
 
-import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from typing import Protocol
+
+from google.cloud import storage
 
 MEGABYTE = 1024 * 1024
 MAX_BYTES = 100 * MEGABYTE
 """Limite du webhook (servi en HTTP/2 : pas de plafond Cloud Run à 32 Mo)."""
+CHUNK_BYTES = MEGABYTE
 
 
 class MediaKind(StrEnum):
@@ -20,11 +23,13 @@ class MediaKind(StrEnum):
 MIME_PREFIXES = {MediaKind.IMAGE: "image/", MediaKind.VIDEO: "video/", MediaKind.AUDIO: "audio/"}
 """Le document accepte tout type de fichier."""
 
-MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
-
 
 class MediaRejectedError(ValueError):
     """Le fichier est vide, trop lourd ou incohérent avec son type de média."""
+
+
+class MediaUnavailableError(LookupError):
+    """Le média n'est pas (ou plus) lisible dans Cloud Storage."""
 
 
 @dataclass(frozen=True)
@@ -52,23 +57,26 @@ def check_media(kind: MediaKind, attachment: Attachment) -> None:
         raise MediaRejectedError(f"Type {attachment.mime_type!r} refusé pour {kind}")
 
 
-class MediaStore:
-    """Copie locale des fichiers envoyés, rangés sous l'identifiant de leur message."""
+class MediaReader(Protocol):
+    def read(self, gcs_uri: str) -> Iterator[bytes]: ...
 
-    def __init__(self, root: Path) -> None:
-        self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
 
-    def save(self, message_id: str, content: bytes) -> None:
-        self.path(message_id).write_bytes(content)
+class GcsMediaReader:
+    """Lit, par morceaux, un média écrit par le webhook (droit de lecture seule sur le bucket)."""
 
-    def read(self, message_id: str) -> bytes:
-        return self.path(message_id).read_bytes()
+    def __init__(self, client: storage.Client) -> None:
+        self._client = client
 
-    def path(self, message_id: str) -> Path:
-        if not MESSAGE_ID.fullmatch(message_id):
-            raise MediaRejectedError(f"Identifiant de message invalide : {message_id!r}")
-        return self._root / message_id
+    def read(self, gcs_uri: str) -> Iterator[bytes]:
+        blob = storage.Blob.from_uri(gcs_uri, client=self._client)
+        try:
+            blob.reload()  # vérifie l'accès avant de commencer la réponse
+        except Exception as error:  # NotFound, Forbidden, réseau : même conséquence pour le chat
+            raise MediaUnavailableError(f"Média illisible : {gcs_uri}") from error
+        return _chunks(blob.open("rb", chunk_size=CHUNK_BYTES))
 
-    def delete(self, message_id: str) -> None:
-        self.path(message_id).unlink(missing_ok=True)
+
+def _chunks(reader) -> Iterator[bytes]:
+    with reader:
+        while chunk := reader.read(CHUNK_BYTES):
+            yield chunk

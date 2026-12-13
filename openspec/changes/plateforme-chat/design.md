@@ -6,14 +6,16 @@
 - Back-office `bazar-ecom` (Cloud Run, public) : `GET /orders/{n}`, `/customers/search`,
   `/customers/{id}/orders`.
 - Format et signature attendus par le webhook : `design.md` de `reception-chat-reclamation`.
-- Monorepo `uv`, Python 3.12, FastAPI. Exécution locale, port `8001`.
+- Monorepo `uv`, Python 3.12, FastAPI. Cloud Run : une instance peut s'arrêter à tout moment.
+- Le webhook renvoie le lien `gs://` du média accepté (change `reponse-lien-media`).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    page[Page de chat] <--> api[FastAPI local]
-    api --> db[(SQLite + médias<br/>.data/)]
+    page[Page de chat] <--> api[FastAPI · Cloud Run]
+    api --> db[(Firestore<br/>réclamations · messages)]
+    gcs[(GCS chat-media)] -. lecture des médias .-> api
     api -- commande · clients · commandes --> bo[bazar-ecom]
     sm[(Secret Manager)] -. chat-shared-secret .-> api
     api -- POST multipart signé · HTTP/2 --> wh[chat-webhook]
@@ -21,18 +23,19 @@ flowchart LR
 
 ```mermaid
 erDiagram
-    CONVERSATION ||--o{ MESSAGE : contient
-    MESSAGE |o--o| MEDIA : joint
-    CONVERSATION { string order_id PK
-        string customer_name }
+    CLAIM ||--o{ MESSAGE : "claims/{commande}/messages"
+    CLAIM { string order_id PK
+        string customer_name
+        timestamp created_at }
     MESSAGE { string id PK
-        string order_id FK
         int sent_at
-        json content "message tel qu'envoyé"
-        string status_detail }
-    MEDIA { string message_id PK
+        map content "message tel qu'envoyé"
+        bool is_accepted
+        string status_detail
+        string filename
         string mime_type
-        string filename }
+        string gcs_uri "null si texte ou refusé"
+        timestamp expire_at "TTL 1 an" }
 ```
 
 Modules (`src/chat_reclamation/`) : `config`, `secret`, `claim` (message et validation),
@@ -41,22 +44,19 @@ Supprimés : `meta_format`, `phone`.
 
 ## Décisions
 
-- Conversation = n° de commande : le dossier GCS et la conversation ont la même clé.
-- Id de message = UUID : sûr dans les URL. Écarté : `wamid` base64.
+- Conversation = n° de commande, message = UUID : même clé que le dossier GCS, sûr dans les URL.
 - Commande vérifiée par le chat, pas par le webhook : le webhook ne dépend pas du back-office.
-- Plafond unique 100 Mo, types par famille (image, vidéo, audio, document) : limite du webhook.
-- HTTP/2 partout (client httpx2, serveur hypercorn h2c) : envois de plus de 32 Mo via Cloud Run.
-- Secret lu dans Secret Manager au démarrage, `CHAT_SHARED_SECRET` prioritaire ; jamais écrit.
-- Données `.data/` du simulateur effacées à la migration : format incompatible.
-- Cloud Run, 1 instance max, SQLite dans le conteneur : simple pour une démo. Écarté : Cloud SQL.
-- Secret injecté par Cloud Run (`CHAT_SHARED_SECRET`), compte `chat-reclamation-run` lecteur du seul secret.
-- Infra du chat en Terraform (`infra/terraform/`, état `gs://…-tfstate/bazar-atlas`) : compte, droit
-  sur le secret, service public. Image déployée par `gcloud run deploy`, ignorée par Terraform
-  (même modèle que `chat-webhook`). Écarté : `gcloud` seul (non rejouable). `bazar-ecom` hors périmètre.
-- 2 Gio de mémoire : les médias gardés dans le conteneur occupent la mémoire de l'instance.
+- 100 Mo, HTTP/2 partout (httpx2, hypercorn h2c) : envois de plus de 32 Mo via Cloud Run.
+- Secret injecté par Cloud Run, compte `chat-reclamation-run` lecteur du seul secret ; jamais écrit.
+- Firestore natif `europe-west1`, TTL sur `expire_at` ; 3 instances, 1 Gio : serverless, gratuit.
+  Écarté : Cloud SQL (payant), Litestream (1 instance), GCS (ni requête ni mise à jour).
+- Médias affichés depuis `gcs_uri`, lecture seule du bucket du webhook ; un média refusé est joint
+  de nouveau. Écarté : copie dans un bucket du chat (doublons).
+- Terraform `infra/terraform/` (état `…-tfstate/bazar-atlas`), image par `gcloud run deploy` ;
+  tests sur doublure mémoire du `store`. Écarté : `gcloud` seul (non rejouable).
 
 ## Risques
 
 - Homonymes : la ville peut ne pas suffire ; le client voit alors leurs commandes à tous.
 - Back-office et chat publics : toute personne peut lister les commandes d'un nom (portfolio, accepté).
-- Redémarrage d'instance Cloud Run : conversations du chat perdues ; les médias restent dans GCS.
+- « Vider » n'efface pas les médias de GCS : le chat n'a pas le droit de suppression (1 an).

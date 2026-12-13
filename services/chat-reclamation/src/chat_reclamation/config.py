@@ -1,10 +1,6 @@
 """Réglages du chat, lus depuis l'environnement (préfixe CHAT_)."""
 
-from pathlib import Path
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-SERVICE_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -16,7 +12,6 @@ class Settings(BaseSettings):
     shared_secret_name: str = "chat-shared-secret"
     shared_secret: str | None = None
     """Prioritaire sur Secret Manager (variable `CHAT_SHARED_SECRET`)."""
-    data_dir: Path = SERVICE_DIR / ".data"
 
     webhook_timeout_seconds: float = 300
     backoffice_timeout_seconds: float = 10

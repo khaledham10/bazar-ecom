@@ -3,6 +3,7 @@ from chat_doubles import ORDER_ID, FakeBackoffice, make_service
 from fastapi.testclient import TestClient
 
 from chat_reclamation.main import create_app
+from chat_reclamation.webhook_client import DeliveryResult
 
 
 @pytest.fixture
@@ -77,7 +78,25 @@ def test_resend_keeps_the_id(client):
     open_claim(client)
     sent = client.post(f"/api/claims/{ORDER_ID}/messages/text", json={"text": "a"}).json()
 
-    assert client.post(f"/api/messages/{sent['id']}/resend").json()["id"] == sent["id"]
+    resent = client.post(f"/api/claims/{ORDER_ID}/messages/{sent['id']}/resend")
+
+    assert resent.json()["id"] == sent["id"]
+
+
+def test_refused_media_resend_is_refused(client, sender):
+    open_claim(client)
+    sender.result = DeliveryResult(is_accepted=False, detail="erreur du webhook (500)")
+    sent = client.post(
+        f"/api/claims/{ORDER_ID}/messages/media",
+        data={"kind": "image"},
+        files={"file": ("photo.jpg", b"jpeg", "image/jpeg")},
+    ).json()
+
+    resent = client.post(f"/api/claims/{ORDER_ID}/messages/{sent['id']}/resend")
+
+    assert sent["media_url"] is None
+    assert resent.status_code == 422
+    assert "Joignez de nouveau" in resent.json()["detail"]
 
 
 def test_clear_claim(client):
@@ -88,8 +107,8 @@ def test_clear_claim(client):
     assert client.get(f"/api/claims/{ORDER_ID}/messages").json() == []
 
 
-def test_unreachable_backoffice_is_a_bad_gateway(data_dir, sender):
-    service = make_service(data_dir, sender, FakeBackoffice(is_down=True))
+def test_unreachable_backoffice_is_a_bad_gateway(store, sender):
+    service = make_service(store, sender, FakeBackoffice(is_down=True))
     with TestClient(create_app(service)) as client:
         response = client.post("/api/claims", json={"order_id": ORDER_ID})
 

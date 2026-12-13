@@ -4,6 +4,32 @@ locals {
   bootstrap_image = "us-docker.pkg.dev/cloudrun/container/hello"
 }
 
+# --- Firestore : réclamations et messages du chat ---------------------------------------
+
+resource "google_project_service" "firestore" {
+  service            = "firestore.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_firestore_database" "chat" {
+  name        = "(default)"
+  location_id = var.region
+  type        = "FIRESTORE_NATIVE"
+
+  depends_on = [google_project_service.firestore]
+}
+
+# Durée de vie : Firestore supprime un message après sa date `expire_at` (1 an, fixée par le chat).
+# Champ jamais interrogé : pas d'index.
+resource "google_firestore_field" "messages_ttl" {
+  database   = google_firestore_database.chat.name
+  collection = "messages"
+  field      = "expire_at"
+
+  ttl_config {}
+  index_config {}
+}
+
 # Le secret appartient au Terraform du webhook : ici on le lit seulement.
 data "google_secret_manager_secret" "shared" {
   secret_id = var.shared_secret_id
@@ -22,6 +48,20 @@ resource "google_secret_manager_secret_iam_member" "chat_reads_secret" {
   member    = google_service_account.chat.member
 }
 
+# Lecture et écriture des documents Firestore (rôle au niveau du projet : seule base du projet).
+resource "google_project_iam_member" "chat_uses_firestore" {
+  project = var.project_id
+  role    = "roles/datastore.user"
+  member  = google_service_account.chat.member
+}
+
+# Lecture seule des médias écrits par le webhook : le chat les affiche sans en garder de copie.
+resource "google_storage_bucket_iam_member" "chat_reads_media" {
+  bucket = var.media_bucket
+  role   = "roles/storage.objectViewer"
+  member = google_service_account.chat.member
+}
+
 # --- Service Cloud Run du chat -------------------------------------------------------
 
 resource "google_cloud_run_v2_service" "chat" {
@@ -34,10 +74,10 @@ resource "google_cloud_run_v2_service" "chat" {
     service_account = google_service_account.chat.email
     timeout         = "300s"
 
-    # SQLite et médias dans le conteneur : une seule instance, sinon conversations éclatées.
+    # Aucun état dans le conteneur (Firestore, GCS) : plusieurs instances possibles.
     scaling {
       min_instance_count = 0
-      max_instance_count = 1
+      max_instance_count = var.max_instance_count
     }
 
     containers {
@@ -49,11 +89,11 @@ resource "google_cloud_run_v2_service" "chat" {
         container_port = 8080
       }
 
-      # Les médias gardés dans le conteneur occupent la mémoire de l'instance.
+      # Un envoi de 100 Mo est tenu en mémoire le temps de le signer et de le transmettre.
       resources {
         limits = {
           cpu    = "1"
-          memory = "2Gi"
+          memory = "1Gi"
         }
       }
 
@@ -83,7 +123,12 @@ resource "google_cloud_run_v2_service" "chat" {
     ]
   }
 
-  depends_on = [google_secret_manager_secret_iam_member.chat_reads_secret]
+  depends_on = [
+    google_secret_manager_secret_iam_member.chat_reads_secret,
+    google_project_iam_member.chat_uses_firestore,
+    google_storage_bucket_iam_member.chat_reads_media,
+    google_firestore_database.chat,
+  ]
 }
 
 # Page publique : c'est celle des clients.

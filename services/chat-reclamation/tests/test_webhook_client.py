@@ -34,11 +34,13 @@ def webhook_reads(request: httpx2.Request) -> dict[str, tuple[bytes, str, str | 
     }
 
 
-def client_answering(status_code: int, seen: list[httpx2.Request] | None = None) -> WebhookClient:
+def client_answering(
+    status_code: int, seen: list[httpx2.Request] | None = None, json_body: object = None
+) -> WebhookClient:
     def handle(request: httpx2.Request) -> httpx2.Response:
         if seen is not None:
             seen.append(request)
-        return httpx2.Response(status_code)
+        return httpx2.Response(status_code, json=json_body)
 
     return WebhookClient(URL, SECRET, httpx2.Client(transport=httpx2.MockTransport(handle)))
 
@@ -86,3 +88,16 @@ def test_unreachable_webhook_is_reported():
     client = WebhookClient(URL, SECRET, httpx2.Client(transport=httpx2.MockTransport(fail)))
 
     assert client.send(MESSAGE, None).detail == "webhook injoignable"
+
+
+def test_accepted_media_gives_the_link_written_by_the_webhook():
+    link = "gs://demo-chat-media/BA-2026-000301/m-1.jpg"
+
+    result = client_answering(200, json_body={"gcs_uri": link}).send(MESSAGE, PHOTO)
+
+    assert result.gcs_uri == link
+
+
+@pytest.mark.parametrize("json_body", [None, {"gcs_uri": None}, {"gcs_uri": "https://x"}, ["x"]])
+def test_answer_without_valid_link_gives_none(json_body):
+    assert client_answering(200, json_body=json_body).send(MESSAGE, PHOTO).gcs_uri is None

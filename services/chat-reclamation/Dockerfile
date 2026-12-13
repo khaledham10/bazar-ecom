@@ -21,17 +21,15 @@ RUN uv sync --frozen --no-dev --package chat-reclamation --no-editable
 # --- Étape 2 : image d'exécution, sans uv ni outils de build ------------------------------
 FROM python:3.12-slim-bookworm
 
-RUN useradd --create-home --uid 1000 app \
- && mkdir -p /app/data && chown app:app /app/data
+RUN useradd --create-home --uid 1000 app
 WORKDIR /app
 
 COPY --from=build /app/.venv /app/.venv
 
 # Le secret partagé arrive par CHAT_SHARED_SECRET (Secret Manager, injecté par Cloud Run).
-# Données (SQLite et médias) dans le conteneur : perdues au redémarrage d'une instance.
+# Aucun état local : réclamations dans Firestore, médias lus dans le bucket du webhook.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    CHAT_DATA_DIR=/app/data \
     PORT=8080
 
 USER app

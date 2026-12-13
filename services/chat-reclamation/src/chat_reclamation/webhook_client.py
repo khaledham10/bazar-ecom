@@ -27,6 +27,8 @@ REFUSAL_REASONS = {
 class DeliveryResult:
     is_accepted: bool
     detail: str
+    gcs_uri: str | None = None
+    """Lien du média écrit par le webhook ; absent pour un texte ou un refus."""
 
 
 class MessageSender(Protocol):
@@ -88,4 +90,16 @@ class WebhookClient:
             response = self._http.post(self._url, content=body, headers=headers)
         except httpx2.HTTPError:
             return DeliveryResult(is_accepted=False, detail="webhook injoignable")
-        return describe_status(response.status_code)
+        result = describe_status(response.status_code)
+        if not result.is_accepted:
+            return result
+        return DeliveryResult(True, result.detail, gcs_uri=_gcs_uri(response))
+
+
+def _gcs_uri(response: httpx2.Response) -> str | None:
+    """Réponse 200 du webhook : `{"gcs_uri": "gs://…" | null}`."""
+    try:
+        gcs_uri = response.json().get("gcs_uri")
+    except (ValueError, AttributeError):
+        return None
+    return gcs_uri if isinstance(gcs_uri, str) and gcs_uri.startswith("gs://") else None

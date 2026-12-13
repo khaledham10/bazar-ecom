@@ -27,3 +27,15 @@ variable "shared_secret_id" {
   type        = string
   default     = "chat-shared-secret"
 }
+
+variable "media_bucket" {
+  description = "Bucket des médias, créé par le Terraform du dépôt whatsapp-webhook (lecture seule ici)."
+  type        = string
+  default     = "metal-calculus-508111-p8-chat-media"
+}
+
+variable "max_instance_count" {
+  description = "Plafond d'instances du chat : borne le coût si l'URL publique est attaquée."
+  type        = number
+  default     = 3
+}

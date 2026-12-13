@@ -1,15 +1,20 @@
 """Cas d'usage du chat : ouvrir une réclamation, envoyer, renvoyer, vider."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 
 from chat_reclamation.backoffice_client import Customer, OrderDirectory, OrderSummary
 from chat_reclamation.claim import JsonObject, claim_message, normalize_order_id
-from chat_reclamation.media import Attachment, MediaKind, MediaStore, check_media
-from chat_reclamation.store import Claim, Store, StoredMessage
-from chat_reclamation.webhook_client import MessageSender
+from chat_reclamation.media import (
+    Attachment,
+    MediaKind,
+    MediaReader,
+    MediaUnavailableError,
+    check_media,
+)
+from chat_reclamation.store import Claim, ClaimStore, Delivery, StoredMessage
+from chat_reclamation.webhook_client import DeliveryResult, MessageSender
 
 Clock = Callable[[], int]
 """Date d'envoi en millisecondes : deux messages de la même seconde restent ordonnés."""
@@ -27,6 +32,10 @@ class MessageNotFoundError(LookupError):
     """Aucun message avec cet identifiant."""
 
 
+class MediaResendError(ValueError):
+    """Aucune copie des fichiers : un média refusé doit être joint de nouveau."""
+
+
 @dataclass(frozen=True)
 class MediaUpload:
     kind: MediaKind
@@ -38,14 +47,14 @@ class MediaUpload:
 class ChatService:
     def __init__(
         self,
-        store: Store,
-        media_store: MediaStore,
+        store: ClaimStore,
+        media: MediaReader,
         sender: MessageSender,
         orders: OrderDirectory,
         clock: Clock = lambda: int(time.time() * 1000),
     ) -> None:
         self._store = store
-        self._media_store = media_store
+        self._media = media
         self._sender = sender
         self._orders = orders
         self._clock = clock
@@ -87,26 +96,29 @@ class ChatService:
             upload.caption,
             voice=upload.is_voice and upload.kind == MediaKind.AUDIO,
         )
-        self._media_store.save(message["id"], upload.attachment.content)
         return self._send_new(message, upload.attachment)
 
-    def resend(self, message_id: str) -> StoredMessage:
-        """Retransmet le message tel qu'envoyé la première fois : même identifiant, même date."""
-        message = self._message(message_id)
-        attachment = self._attachment(message)
-        result = self._sender.send(message.content, attachment)
-        return self._store.record_delivery(message.id, result.is_accepted, result.detail)
+    def resend(self, order_id: str, message_id: str) -> StoredMessage:
+        """Retransmet un texte tel qu'envoyé la première fois : même identifiant, même date."""
+        message = self._message(order_id, message_id)
+        if message.is_media:
+            raise MediaResendError(
+                "Joignez de nouveau le fichier : il n'est pas conservé par le chat"
+            )
+        result = self._sender.send(message.content, None)
+        return self._store.record_delivery(order_id, message.id, _delivery(result))
 
-    def media_file(self, message_id: str) -> tuple[Path, str]:
-        message = self._message(message_id)
-        if not message.has_media:
-            raise MessageNotFoundError(f"Le message {message_id} n'a pas de média")
-        return self._media_store.path(message_id), message.mime_type or ""
+    def media(self, order_id: str, message_id: str) -> tuple[Iterator[bytes], str]:
+        """Contenu d'un média accepté, lu dans le bucket du webhook, et son type MIME."""
+        message = self._message(order_id, message_id)
+        if message.gcs_uri is None:
+            raise MediaUnavailableError(f"Le message {message_id} n'a pas de média enregistré")
+        return self._media.read(message.gcs_uri), message.mime_type or "application/octet-stream"
 
     def clear(self, order_id: str) -> None:
+        """Efface le fil ; les médias restent dans Cloud Storage (supprimés après 1 an)."""
         self._claim(order_id)
-        for message_id in self._store.clear_messages(order_id):
-            self._media_store.delete(message_id)
+        self._store.clear_messages(order_id)
 
     def _send_new(self, message: JsonObject, attachment: Attachment | None = None) -> StoredMessage:
         stored = StoredMessage(
@@ -121,19 +133,10 @@ class ChatService:
         )
         self._store.add_message(stored)
         result = self._sender.send(message, attachment)
-        return self._store.record_delivery(stored.id, result.is_accepted, result.detail)
+        return self._store.record_delivery(stored.order_id, stored.id, _delivery(result))
 
-    def _attachment(self, message: StoredMessage) -> Attachment | None:
-        if not message.has_media:
-            return None
-        return Attachment(
-            content=self._media_store.read(message.id),
-            mime_type=message.mime_type or "",
-            filename=message.filename or "",
-        )
-
-    def _message(self, message_id: str) -> StoredMessage:
-        message = self._store.get_message(message_id)
+    def _message(self, order_id: str, message_id: str) -> StoredMessage:
+        message = self._store.get_message(order_id, message_id)
         if message is None:
             raise MessageNotFoundError(f"Aucun message {message_id}")
         return message
@@ -143,3 +146,7 @@ class ChatService:
         if claim is None:
             raise ClaimNotFoundError(f"Aucune réclamation pour la commande {order_id}")
         return claim
+
+
+def _delivery(result: DeliveryResult) -> Delivery:
+    return Delivery(result.is_accepted, result.detail, result.gcs_uri)

@@ -5,7 +5,6 @@ from chat_reclamation.media import (
     Attachment,
     MediaKind,
     MediaRejectedError,
-    MediaStore,
     check_media,
     kind_of,
 )
@@ -39,8 +38,3 @@ def test_file_must_match_its_kind():
 def test_empty_file_is_refused():
     with pytest.raises(MediaRejectedError, match="vide"):
         check_media(MediaKind.DOCUMENT, Attachment(b"", "application/pdf", "a.pdf"))
-
-
-def test_store_rejects_unsafe_ids(tmp_path):
-    with pytest.raises(MediaRejectedError):
-        MediaStore(tmp_path).path("../chat.db")
