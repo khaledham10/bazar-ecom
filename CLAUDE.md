@@ -27,7 +27,8 @@ Cycle d'un changement :
    dans la conversation, le challenger avec `grilling` d'abord ; puis rédiger le changement
    et le faire relire.
 3. **Apply** (`/openspec-apply-change`) : implémenter seulement après validation, en suivant
-   `tasks.md`.
+   `tasks.md`. Quand toutes les tâches sont faites, lancer le skill `sync-architecture` pour
+   mettre à jour le schéma global (`../architecture/README.md`).
 4. **Archive** (`/openspec-archive-change`) : fusionner les deltas dans `openspec/specs/`.
 
 ## Règles pour l'agent de code

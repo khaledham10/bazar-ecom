@@ -5,7 +5,7 @@
 - [x] 1.1 Écrire `.dockerignore` à la racine (`.venv`, `.git`, caches, `*.db`, `openspec`, `.agents`, `.claude`, `.idea`) — le contexte envoyé à `docker build` ne contient pas ces dossiers
 - [x] 1.2 Écrire `services/backoffice/Dockerfile` multi-étapes (deps en cache, base prod générée au build, utilisateur `app`, `PORT` 8080) — `docker build --platform linux/amd64 -f services/backoffice/Dockerfile .` réussit
 - [x] 1.3 Vérifier l'image en local — `docker run` puis `/health` et `/orders/BA-2026-000001` répondent 200, un remboursement est accepté, un redémarrage le fait disparaître ; taille de l'image notée
-- [ ] 1.4 Documenter le lancement Docker et le pull GHCR dans `README.md` — les commandes du README fonctionnent telles quelles
+- [x] 1.4 Documenter le lancement Docker et le pull GHCR dans `README.md` — les commandes du README fonctionnent telles quelles
 
 ## 2. GitHub Actions
 
@@ -14,7 +14,7 @@
 
 ## 3. Vérification d'ensemble
 
-- [ ] 3.1 Après le push sur `main` : le workflow est vert et l'image `snapshot-<sha7>` est visible et récupérable avec `docker pull` — vérifié via l'API GitHub et `docker pull`
+- [x] 3.1 Après le push sur `main` : le workflow est vert et l'image `snapshot-<sha7>` est visible et récupérable avec `docker pull` — vérifié via l'API GitHub et `docker pull`
 
 ## Suite du workflow
 

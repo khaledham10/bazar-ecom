@@ -19,6 +19,24 @@ uv run backoffice-seed --profile dev --reset    # génère ./backoffice.db
 uv run uvicorn backoffice.main:app --reload     # API sur http://localhost:8000/docs
 ```
 
+## Services déployés (Cloud Run, europe-west1)
+
+| Service | URL | Swagger |
+|---|---|---|
+| Back-office `bazar-ecom` | https://bazar-ecom-418465047217.europe-west1.run.app | [`/docs`](https://bazar-ecom-418465047217.europe-west1.run.app/docs) |
+| Chat `chat-reclamation` | https://chat-reclamation-418465047217.europe-west1.run.app | [`/docs`](https://chat-reclamation-418465047217.europe-west1.run.app/docs) |
+
+Les bases SQLite sont dans les conteneurs : on les consulte par l'API (Swagger), pas
+directement. Le back-office repart de sa base de démo à chaque démarrage ; le chat repart vide.
+
+```bash
+U=https://chat-reclamation-418465047217.europe-west1.run.app
+curl -sS $U/api/claims                                  # réclamations
+curl -sS $U/api/claims/BA-2026-018977/messages          # messages d'une réclamation
+```
+
+Explorer une base en local : `uvx datasette backoffice.db` (ou `services/chat-reclamation/.data/chat.db`).
+
 ## Docker
 
 L'image contient l'API et une base **profil prod** (2 000 clients, 20 000 commandes) générée au
@@ -38,6 +56,59 @@ Récupérer l'image publiée par la CI (dépôt privé : connexion requise, toke
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u khaledham10 --password-stdin
 docker run --rm --platform linux/amd64 -p 8080:8080 ghcr.io/khaledham10/bazar-ecom:latest
 # ou une version précise : ghcr.io/khaledham10/bazar-ecom:snapshot-<sha court>
+```
+
+## Chat de réclamation
+
+Page de chat où un client ouvre une réclamation sur une commande, puis envoie textes, photos,
+vidéos, vocaux (micro du navigateur) et documents, jusqu'à 100 Mo par fichier. Chaque message part, signé, vers le
+webhook `chat-webhook` (service Cloud Run, en HTTP/2). Celui-ci range les médias dans Cloud Storage sous le n° de
+commande, puis publie le message dans Pub/Sub.
+
+Il y a deux façons d'ouvrir une réclamation :
+- avec un n° de commande, vérifié dans le back-office ;
+- avec nom + prénom : on choisit le client, puis une de ses commandes.
+
+```bash
+uv run --all-packages uvicorn chat_reclamation.main:app --port 8001   # http://localhost:8001
+```
+
+- **Prérequis** : `gcloud` connecté. Le secret `chat-shared-secret` est lu dans Secret Manager
+  au démarrage.
+- **Réglages** (variables `CHAT_*`) : `WEBHOOK_URL`, `BACKOFFICE_URL` (Cloud Run par défaut),
+  `SHARED_SECRET` (prioritaire), `DATA_DIR`.
+- **Données locales** (réclamations, copies des médias) : `services/chat-reclamation/.data/`,
+  ignoré par git.
+- **Image** : `docker build --platform linux/amd64 -f services/chat-reclamation/Dockerfile -t chat-reclamation .`
+  Sur Cloud Run, les données du chat sont perdues au redémarrage d'une instance. Les médias,
+  eux, restent dans Cloud Storage.
+
+### Déploiement sur Cloud Run
+
+Page publique : https://chat-reclamation-418465047217.europe-west1.run.app
+
+L'infrastructure est décrite dans `infra/terraform/` (état `gs://metal-calculus-508111-p8-tfstate/bazar-atlas`) :
+compte `chat-reclamation-run` (lecteur du seul secret `chat-shared-secret`), service `chat-reclamation`
+(port `h2c`, 1 instance, 2 Gio, 300 s) public. Le secret appartient au Terraform du dépôt
+`whatsapp-webhook` : il est seulement lu ici.
+
+```bash
+cd infra/terraform
+terraform init
+terraform plan -out=tfplan    # relire
+terraform apply tfplan
+```
+
+Terraform crée le service avec une image de démarrage et ignore ensuite l'image. Une nouvelle
+version se déploie hors Terraform, depuis la racine du dépôt :
+
+```bash
+P=metal-calculus-508111-p8
+R=europe-west1-docker.pkg.dev/$P/bazar
+TAG=$(date +%Y%m%d-%H%M%S)
+docker build --platform linux/amd64 -f services/chat-reclamation/Dockerfile -t $R/chat-reclamation:$TAG .
+docker push $R/chat-reclamation:$TAG
+gcloud run deploy chat-reclamation --image=$R/chat-reclamation:$TAG --region=europe-west1 --project=$P
 ```
 
 ## Intégration continue

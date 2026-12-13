@@ -7,6 +7,7 @@ artifacts:
     description: Le besoin, exprimé clairement et brièvement
     template: proposal.md
     instruction: |
+      Applique le skill `specs-concises` (Skill tool) : limites de longueur, aucune redite.
       ÉTAPE 1 - CHALLENGER LE BESOIN (avant d'écrire quoi que ce soit) :
       si ce besoin a déjà été challengé avec "grilling" dans un explore de cette
       conversation et que l'utilisateur a confirmé la compréhension partagée, passe
@@ -48,6 +49,7 @@ artifacts:
     description: Le comportement attendu, testable
     template: spec.md
     instruction: |
+      Applique le skill `specs-concises` (Skill tool) : limites de longueur, aucune redite.
       Décris CE QUE le système fait, pas comment. Concis : une exigence = un comportement.
       Pas de noms de classes, de librairies ni d'étapes d'implémentation (→ design.md).
 
@@ -74,6 +76,7 @@ artifacts:
     description: Conception technique, avec diagramme(s) Mermaid
     template: design.md
     instruction: |
+      Applique le skill `specs-concises` (Skill tool) : limites de longueur, aucune redite.
       Rédige la CONCEPTION TECHNIQUE : comment on construit ce qui est décrit dans les specs.
       Toujours produit. Peu verbeux : listes et diagrammes plutôt que paragraphes.
       Ne répète ni la proposal ni les specs : renvoie vers elles.
@@ -97,6 +100,7 @@ artifacts:
     description: Checklist d'implémentation
     template: tasks.md
     instruction: |
+      Applique le skill `specs-concises` (Skill tool) : limites de longueur, aucune redite.
       Découpe l'implémentation en tâches courtes. Une ligne par tâche.
 
       Avant d'écrire, vérifie les Questions ouvertes de design.md : si l'une change ce qui est
@@ -119,5 +123,7 @@ apply:
     Lis proposal, specs et design, traite les tâches dans l'ordre et coche-les au fur et à mesure.
     Avant d'écrire du code, charge les skills `clean-code` et `solid` (Skill tool) et applique-les ;
     repasse leurs checklists avant de rendre la main.
+    Quand toutes les tâches sont cochées, lance le skill `sync-architecture` (Skill tool) pour
+    mettre à jour le schéma global de l'architecture.
     Respecte la conception ; si elle doit changer, arrête-toi et propose de mettre à jour le changement.
     En cas de blocage ou de doute, pose la question.

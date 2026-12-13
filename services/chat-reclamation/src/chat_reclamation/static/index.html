@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat de réclamation — Bazar Atlas</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <header class="sidebar-header">Chat de réclamation</header>
+
+    <section class="panel">
+      <h2>Nouvelle réclamation</h2>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="with-number">J'ai mon n° de commande</button>
+        <button type="button" class="tab" data-tab="without-number">Je ne l'ai pas</button>
+      </div>
+
+      <form id="with-number" class="tab-panel">
+        <input name="order_id" placeholder="BA-2026-000301" required autocomplete="off">
+        <button type="submit">Ouvrir</button>
+      </form>
+
+      <form id="without-number" class="tab-panel" hidden>
+        <input name="first_name" placeholder="Prénom" required>
+        <input name="last_name" placeholder="Nom" required>
+        <button type="submit">Retrouver mes commandes</button>
+        <ul id="customers" class="results"></ul>
+        <ul id="orders" class="results"></ul>
+      </form>
+
+      <p class="error" id="open-error"></p>
+    </section>
+
+    <ul id="claims" class="claims"></ul>
+  </aside>
+
+  <main class="chat">
+    <header class="chat-header">
+      <div>
+        <strong id="chat-title">Aucune réclamation ouverte</strong>
+        <span id="chat-customer" class="muted"></span>
+      </div>
+      <button id="clear" class="secondary" disabled>Vider</button>
+    </header>
+
+    <ol id="messages" class="messages"></ol>
+
+    <footer class="composer">
+      <p class="error" id="composer-error"></p>
+      <form id="composer" class="composer-row">
+        <label class="icon-button" title="Joindre des fichiers">📎
+          <input id="files" type="file" multiple hidden>
+        </label>
+        <input id="text" placeholder="Votre message, ou la légende des fichiers joints" autocomplete="off">
+        <button type="button" id="record" class="icon-button" title="Enregistrer un vocal">🎤</button>
+        <button type="submit">Envoyer</button>
+      </form>
+      <p id="attachments" class="muted"></p>
+    </footer>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

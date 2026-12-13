@@ -9,3 +9,7 @@ infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/terraform.tfvars
 .idea/
+
+# Données locales du simulateur WhatsApp (conversations, voix, photos)
+services/chat-reclamation/.data/
+infra/terraform/tfplan
